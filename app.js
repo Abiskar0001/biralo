@@ -155,6 +155,9 @@ function homeScreen() {
   const last = d.valid(all).filter((e) => e.type === "served").at(-1);
   const planned = d.planKcal(plan, foods);
   const full = Math.max(planned, report.kcal, 1);
+  // The striped part of the bar never pushes the eaten part aside: it only fills the room that is left.
+  const pending = report.wet.pendingKcal + report.dry.pendingKcal;
+  const fits = pending > 0 ? Math.min(1, (full - report.kcal) / pending) : 0;
   const hour = new Date(now).getHours();
   const sky = hour >= 6 && hour < 11 ? "morning" : hour >= 11 && hour < 17 ? "day" : hour >= 17 && hour < 22 ? "evening" : "night";
 
@@ -175,13 +178,15 @@ function homeScreen() {
     h("section", { class: "sheet" },
       h("div", { class: "pair" }, bowlText(WET), bowlText(DRY)),
       h("div", { class: "split" }, h("span", {}, "Eaten today"), h("span", {}, h("b", {}, Math.round(report.kcal)), planned ? ` of ${Math.round(planned)} kcal` : " kcal")),
-      h("div", { class: "bar" }, part("wet", report.wet.eatenKcal / full), part("dry", report.dry.eatenKcal / full)),
+      h("div", { class: "bar" }, part("wet", report.wet.eatenKcal / full), part("dry", report.dry.eatenKcal / full),
+        part("wet", (report.wet.pendingKcal * fits) / full, true), part("dry", (report.dry.pendingKcal * fits) / full, true)),
+      pending > 0 && h("small", {}, `Up to ${Math.round(pending)} kcal more in the bowls, not checked yet`),
       h("small", {}, plan ? `Fed ${plain(report.wet.served)} of ${plain(plan.wet)} g wet, ${plain(report.dry.served)} of ${plain(plan.dry)} g dry` : "No plan yet. Make one in Settings."),
       h("h3", {}, "Feed them"),
       h("div", { class: "foods" }, foods.filter((f) => f.active).sort((a, b) => (a.bowl === b.bowl ? 0 : a.bowl === WET ? -1 : 1))
         .map((food) => h("button", { onclick: () => servePanel({ food }) }, packPicture(food), food.name)))));
 }
-const part = (kind, share) => h("i", { style: `width:${share * 100}%;background:var(--${kind})` });
+const part = (kind, share, pending = false) => h("i", { class: pending && "pending", style: `width:${share * 100}%;--color:var(--${kind})` });
 
 function cat(art, name, mood) {
   const layer = (file, kind) => h("img", { src: `art/${art}_${file}.webp`, class: kind, alt: "" });

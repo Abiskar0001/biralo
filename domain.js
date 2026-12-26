@@ -50,9 +50,10 @@ export function averageKcal(week, today) {
   return days.length ? days.reduce((t, w) => t + w.kcal, 0) / days.length : null;
 }
 
+/** `pendingKcal` is food put down on this day that nobody has checked yet: the most that can still be added. */
 function replay(bowl, events, foods, day, onCheck = () => {}) {
   let inBowl = 0, inBowlKcal = 0, unchecked = 0, checkedAt = null, kept = false;
-  let lastServed = null, eatingSince = 0, served = 0, eaten = 0, eatenKcal = 0, endOfDay = null;
+  let lastServed = null, eatingSince = 0, served = 0, eaten = 0, eatenKcal = 0, pendingKcal = 0, endOfDay = null;
 
   for (const e of events) {
     const food = foods.get(e.food);
@@ -70,7 +71,10 @@ function replay(bowl, events, foods, day, onCheck = () => {}) {
       checkedAt = null;
       kept = false;
       lastServed = date;
-      if (date === day) served += e.grams;
+      if (date === day) {
+        served += e.grams;
+        pendingKcal += (e.grams * (food?.kcal ?? 0)) / 100;
+      }
     } else {
       if (inBowl > 0) {
         const left = Math.min(e.grams, inBowl);
@@ -86,11 +90,11 @@ function replay(bowl, events, foods, day, onCheck = () => {}) {
       if (e.thrown === true) inBowl = inBowlKcal = 0;
       kept = wasKept(e, bowl);
       eatingSince = e.at;
-      unchecked = 0;
+      unchecked = pendingKcal = 0;
       checkedAt = e.at;
     }
   }
-  return { ...(endOfDay ?? { unchecked, inBowl, checkedAt }), served, eaten, eatenKcal };
+  return { ...(endOfDay ?? { unchecked, inBowl, checkedAt }), served, eaten, eatenKcal, pendingKcal };
 }
 
 function shareOfDay(from, to, day) {

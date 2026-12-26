@@ -60,7 +60,8 @@ button { border: 0; background: none; cursor: pointer; }
 .pair b { font-size: 26px; }
 .split { display: flex; justify-content: space-between; gap: 12px; margin-top: 10px; }
 .bar { display: flex; height: 12px; border-radius: 99px; overflow: hidden; background: var(--track); margin-block: 6px; }
-.bar i { transition: width .8s; }
+.bar i { transition: width .8s; background: var(--color); }
+.bar i.pending { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--color) 60%, transparent) 0 5px, color-mix(in srgb, var(--color) 22%, transparent) 5px 10px); }
 .foods { display: flex; gap: 4px; overflow-x: auto; padding-bottom: 8px; }
 .foods button { flex: 0 0 85px; padding: 4px 2px; border-radius: 16px; font-size: 14px; line-height: 1.2; font-weight: 800; }
 .pack { display: block; width: 60px; height: 76px; margin: 0 auto 6px; object-fit: cover; border-radius: 10px; }
