@@ -44,6 +44,9 @@ export const weekUntil = (last, events, foods, history) => Array.from({ length: 
   return { day, report, guess, kcal: report.kcal + guess };
 });
 
+/** True while the wet food of `yesterday` still waits for its check, so its calories can still go up. */
+export const isWetOpen = (yesterday, today) => yesterday.wet.served > 0 && today.wet.served === 0 && today.wet.unchecked > 0;
+
 /** Leaves out today, which is not over yet, and days without any result. */
 export function averageKcal(week, today) {
   const days = week.filter((w) => w.day !== today && w.kcal > 0);

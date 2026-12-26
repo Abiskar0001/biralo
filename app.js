@@ -182,9 +182,20 @@ function homeScreen() {
         part("wet", (report.wet.inBowlKcal * fits) / full, true), part("dry", (report.dry.inBowlKcal * fits) / full, true)),
       inBowls > 0 && h("small", {}, `${Math.round(inBowls)} kcal still in the bowls`),
       h("small", {}, plan ? `Fed ${plain(report.wet.served)} of ${plain(plan.wet)} g wet, ${plain(report.dry.served)} of ${plain(plan.dry)} g dry` : "No plan yet. Make one in Settings."),
+      yesterdayRow({ all, foods, today: report, planned, day: d.addDays(d.dayOf(now), -1) }),
       h("h3", {}, "Feed them"),
       h("div", { class: "foods" }, foods.filter((f) => f.active).sort((a, b) => (a.bowl === b.bowl ? 0 : a.bowl === WET ? -1 : 1))
         .map((food) => h("button", { onclick: () => servePanel({ food }) }, packPicture(food), food.name)))));
+}
+/** How well they ate yesterday. Tapping it opens that day in the log. */
+function yesterdayRow({ all, foods, today, planned, day }) {
+  const { report, guess, kcal } = d.weekUntil(day, all, foods, d.checkHistory(all, foods)).at(-1);
+  const full = Math.max(planned, kcal, 1);
+  const text = kcal <= 0 ? (report.wet.served + report.dry.served > 0 ? "Not checked yet" : "Nothing logged")
+    : [h("b", {}, `${guess > 0 ? "~" : ""}${Math.round(kcal)}`), planned ? ` of ${Math.round(planned)} kcal` : " kcal", d.isWetOpen(report, today) && " so far"];
+  return h("button", { class: "yesterday", onclick: () => { state.tab = "log"; state.back = 1; scrollTo(0, 0); render(); } },
+    h("div", { class: "split" }, h("span", {}, "Yesterday"), h("span", {}, text)),
+    h("div", { class: "bar" }, part("wet", (report.wet.eatenKcal + guess) / full), part("dry", report.dry.eatenKcal / full)));
 }
 const part = (kind, share, inBowl = false) => h("i", { class: inBowl && "in-bowl", style: `width:${share * 100}%;--color:var(--${kind})` });
 
