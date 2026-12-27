@@ -155,9 +155,15 @@ export function moodOf(events, report, now) {
 export function flavourScores(events, foods, flavours) {
   const wetFoods = new Set(foods.filter((f) => f.bowl === WET).map((f) => f.code));
   const results = new Map();
+  const sum = (list, key) => list.reduce((total, p) => total + p[key], 0);
   let meal = [], check = null;
   const finish = () => {
-    if (check) for (const [id, portion] of clearPortions(meal, check)) results.set(id, [...(results.get(id) ?? []), portion]);
+    // The same flavour in two bowls is one meal, so its bowls are added up before they are counted.
+    const byFlavour = check ? group(clearPortions(meal, check), ([id]) => id) : [];
+    for (const [id, bowls] of byFlavour) {
+      const portions = bowls.map(([, portion]) => portion);
+      results.set(id, [...(results.get(id) ?? []), { served: sum(portions, "served"), eaten: sum(portions, "eaten") }]);
+    }
     meal = [];
     check = null;
   };
@@ -172,7 +178,6 @@ export function flavourScores(events, foods, flavours) {
     }
   }
   finish();
-  const sum = (list, key) => list.reduce((total, p) => total + p[key], 0);
   return flavours.filter((f) => results.has(f.id)).map((flavour) => {
     const portions = results.get(flavour.id);
     const share = sum(portions, "eaten") / sum(portions, "served");
