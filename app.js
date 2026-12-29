@@ -181,11 +181,19 @@ function homeScreen() {
       h("div", { class: "bar" }, part("wet", report.wet.eatenKcal / full), part("dry", report.dry.eatenKcal / full),
         part("wet", (report.wet.inBowlKcal * fits) / full, true), part("dry", (report.dry.inBowlKcal * fits) / full, true)),
       inBowls > 0 && h("small", {}, `${Math.round(inBowls)} kcal still in the bowls`),
-      h("small", {}, plan ? `Fed ${plain(report.wet.served)} of ${plain(plan.wet)} g wet, ${plain(report.dry.served)} of ${plain(plan.dry)} g dry` : "No plan yet. Make one in Settings."),
+      h("small", {}, `Eaten: ${eatenText(WET, report, plan)}, ${eatenText(DRY, report, plan)}`),
+      h("small", {}, `Put down today: ${plain(report.wet.served)} g wet, ${plain(report.dry.served)} g dry`),
+      !plan && h("small", {}, "No plan yet. Make one in Settings."),
       yesterdayRow({ all, foods, today: report, planned, day: d.addDays(d.dayOf(now), -1) }),
       h("h3", {}, "Feed them"),
       h("div", { class: "foods" }, foods.filter((f) => f.active).sort((a, b) => (a.bowl === b.bowl ? 0 : a.bowl === WET ? -1 : 1))
         .map((food) => h("button", { onclick: () => servePanel({ food }) }, packPicture(food), food.name)))));
+}
+/** Grams eaten today against the plan. Dry food often stays out overnight, so what was put down today says little about it. */
+function eatenText(bowl, report, plan) {
+  const { eaten, unchecked } = report[bowl];
+  if (eaten <= 0 && unchecked > 0) return `${bowl} not checked yet`;
+  return `${Math.round(eaten)}${plan ? ` of ${plain(plan[bowl])}` : ""} g ${bowl}`;
 }
 /** How well they ate yesterday. Tapping it opens that day in the log. */
 function yesterdayRow({ all, foods, today, planned, day }) {
