@@ -3,7 +3,7 @@ import * as api from "./api.js";
 import * as d from "./domain.js";
 import { WET, DRY } from "./domain.js";
 
-const EMPTY = { cats: [], foods: [], flavours: [], bowls: [], plan: null, events: [] };
+const EMPTY = { cats: [], foods: [], flavours: [], bowls: [], target: null, events: [] };
 const state = {
   name: api.saved.get("name", ""),
   approved: api.saved.get("approved", false),
@@ -149,12 +149,11 @@ function waitingScreen() {
 function homeScreen() {
   const now = Date.now();
   const all = events();
-  const { foods, plan, cats } = state.data;
+  const { foods, target, cats } = state.data;
   const report = d.dayReport(all, foods, d.dayOf(now));
   const mood = d.moodOf(all, report, now);
   const last = d.valid(all).filter((e) => e.type === "served").at(-1);
-  const planned = d.planKcal(plan, foods);
-  const full = Math.max(planned, report.kcal, 1);
+  const full = Math.max(target ?? 0, report.kcal, 1);
   // The striped part of the bar never pushes the eaten part aside: it only fills the room that is left.
   const inBowls = report.wet.inBowlKcal + report.dry.inBowlKcal;
   const fits = inBowls > 0 ? Math.min(1, (full - report.kcal) / inBowls) : 0;
@@ -177,30 +176,30 @@ function homeScreen() {
         bowlPicture(WET, report.wet.inBowl), bowlPicture(DRY, report.dry.inBowl))),
     h("section", { class: "sheet" },
       h("div", { class: "pair" }, bowlText(WET), bowlText(DRY)),
-      h("div", { class: "split" }, h("span", {}, "Eaten today"), h("span", {}, h("b", {}, Math.round(report.kcal)), planned ? ` of ${Math.round(planned)} kcal` : " kcal")),
+      h("div", { class: "split" }, h("span", {}, "Eaten today"), h("span", {}, h("b", {}, Math.round(report.kcal)), target ? ` of ${Math.round(target)} kcal` : " kcal")),
       h("div", { class: "bar" }, part("wet", report.wet.eatenKcal / full), part("dry", report.dry.eatenKcal / full),
         part("wet", (report.wet.inBowlKcal * fits) / full, true), part("dry", (report.dry.inBowlKcal * fits) / full, true)),
       inBowls > 0 && h("small", {}, `${Math.round(inBowls)} kcal still in the bowls`),
-      h("small", {}, `Eaten: ${eatenText(WET, report, plan)}, ${eatenText(DRY, report, plan)}`),
+      h("small", {}, `Eaten: ${eatenText(WET, report)}, ${eatenText(DRY, report)}`),
       h("small", {}, `Put down today: ${plain(report.wet.served)} g wet, ${plain(report.dry.served)} g dry`),
-      !plan && h("small", {}, "No plan yet. Make one in Settings."),
-      yesterdayRow({ all, foods, today: report, planned, day: d.addDays(d.dayOf(now), -1) }),
+      !target && h("small", {}, "No calorie target yet. Set one in Settings."),
+      yesterdayRow({ all, foods, today: report, target, day: d.addDays(d.dayOf(now), -1) }),
       h("h3", {}, "Feed them"),
       h("div", { class: "foods" }, foods.filter((f) => f.active).sort((a, b) => (a.bowl === b.bowl ? 0 : a.bowl === WET ? -1 : 1))
         .map((food) => h("button", { onclick: () => servePanel({ food }) }, packPicture(food), food.name)))));
 }
-/** Grams eaten today against the plan. Dry food often stays out overnight, so what was put down today says little about it. */
-function eatenText(bowl, report, plan) {
+/** Grams eaten today. They have no target of their own, because every food has other calories. Dry food often stays out overnight, so what was put down today says little about it. */
+function eatenText(bowl, report) {
   const { eaten, unchecked } = report[bowl];
   if (eaten <= 0 && unchecked > 0) return `${bowl} not checked yet`;
-  return `${Math.round(eaten)}${plan ? ` of ${plain(plan[bowl])}` : ""} g ${bowl}`;
+  return `${Math.round(eaten)} g ${bowl}`;
 }
 /** How well they ate yesterday. Tapping it opens that day in the log. */
-function yesterdayRow({ all, foods, today, planned, day }) {
+function yesterdayRow({ all, foods, today, target, day }) {
   const { report, guess, kcal } = d.weekUntil(day, all, foods, d.checkHistory(all, foods)).at(-1);
-  const full = Math.max(planned, kcal, 1);
+  const full = Math.max(target ?? 0, kcal, 1);
   const text = kcal <= 0 ? (report.wet.served + report.dry.served > 0 ? "Not checked yet" : "Nothing logged")
-    : [h("b", {}, `${guess > 0 ? "~" : ""}${Math.round(kcal)}`), planned ? ` of ${Math.round(planned)} kcal` : " kcal", d.isWetOpen(report, today) && " so far"];
+    : [h("b", {}, `${guess > 0 ? "~" : ""}${Math.round(kcal)}`), target ? ` of ${Math.round(target)} kcal` : " kcal", d.isWetOpen(report, today) && " so far"];
   return h("button", { class: "yesterday", onclick: () => { state.tab = "log"; state.back = 1; scrollTo(0, 0); render(); } },
     h("div", { class: "split" }, h("span", {}, "Yesterday"), h("span", {}, text)),
     h("div", { class: "bar" }, part("wet", (report.wet.eatenKcal + guess) / full), part("dry", report.dry.eatenKcal / full)));
@@ -243,7 +242,7 @@ const GUESS = "color-mix(in srgb, var(--wet) 35%, transparent)";
 /** `state.back` is the chosen day, counted back from today. It also decides which week the chart shows. */
 function logScreen() {
   const all = events();
-  const { foods, flavours, plan } = state.data;
+  const { foods, flavours, target } = state.data;
   const today = d.dayOf(Date.now());
   const day = d.addDays(today, -state.back);
   const page = Math.floor(state.back / 7);
@@ -254,13 +253,13 @@ function logScreen() {
 
   return h("div", { class: "page wide" }, h("h2", {}, "Log"),
     h("div", { class: "columns" },
-      h("div", {}, weekCard({ week, page, day, today, planned: d.planKcal(plan, foods), hasOlder: first && first.at < week[0].day, go })),
-      h("div", { class: "main" }, dayCard({ all, day, today, report: week.find((w) => w.day === day), missed: history.missed.get(day), planned: d.planKcal(plan, foods) })),
+      h("div", {}, weekCard({ week, page, day, today, target, hasOlder: first && first.at < week[0].day, go })),
+      h("div", { class: "main" }, dayCard({ all, day, today, report: week.find((w) => w.day === day), missed: history.missed.get(day), target })),
       h("div", {}, flavourCard(d.flavourScores(all, foods, flavours)))));
 }
 
-function weekCard({ week, page, day, today, planned, hasOlder, go }) {
-  const top = Math.max(planned, 1, ...week.map((w) => w.kcal)) * 1.06;
+function weekCard({ week, page, day, today, target, hasOlder, go }) {
+  const top = Math.max(target ?? 0, 1, ...week.map((w) => w.kcal)) * 1.06;
   const average = d.averageKcal(week, today);
   const date = { day: "numeric", month: "short" };
   const legend = (color, text) => h("span", {}, h("i", { style: `background:${color}` }), text);
@@ -276,14 +275,14 @@ function weekCard({ week, page, day, today, planned, hasOlder, go }) {
       h("button", { id: `day${i}`, "aria-pressed": String(w.day === day), "aria-label": `${dayName(w.day)}, ${w.kcal > 0 ? `${Math.round(w.kcal)} kcal` : "no result"}`, onclick: () => go(page * 7 + 6 - i) },
         h("div", { class: "plot" },
           h("div", { style: `height:${(w.kcal / top) * 100}%` }, w.kcal > 0 && [[GUESS, w.guess], ["var(--dry)", w.report.dry.eatenKcal], ["var(--wet)", w.report.wet.eatenKcal]].map(([color, kcal]) => kcal > 0 && h("i", { style: `flex:${kcal};background:${color}` }))),
-          planned > 0 && h("s", { style: `bottom:${(planned / top) * 100}%` })),
+          target > 0 && h("s", { style: `bottom:${(target / top) * 100}%` })),
         shortDay(w.day, { weekday: "short" }), h("small", {}, number(w))))),
     h("div", { class: "legend" }, legend("var(--wet)", "Wet"), legend("var(--dry)", "Dry"),
       week.some((w) => w.guess > 0) && legend(GUESS, "Not checked, a guess"),
-      planned > 0 && h("span", {}, h("s", {}), `Plan, ${Math.round(planned)} kcal`)));
+      target > 0 && h("span", {}, h("s", {}), `Target, ${Math.round(target)} kcal`)));
 }
 
-function dayCard({ all, day, today, report: { report, kcal, guess }, missed, planned }) {
+function dayCard({ all, day, today, report: { report, kcal, guess }, missed, target }) {
   const results = d.checkResults(all, state.data.foods);
   const lines = d.valid(all).filter((e) => d.dayOf(e.at) === day);
   const waiting = new Set(api.waiting().map((e) => e.id));
@@ -299,7 +298,7 @@ function dayCard({ all, day, today, report: { report, kcal, guess }, missed, pla
   return h("div", { class: "card" },
     h("div", { class: "split", style: "margin:0;align-items:baseline" }, h("b", { class: "dayname" }, dayName(day)),
       kcal > 0 && h("span", {}, h("b", { class: "dayname" }, `${guess > 0 ? "~" : ""}${Math.round(kcal)}`), " kcal")),
-    kcal > 0 && planned > 0 && h("small", {}, `${Math.round((kcal / planned) * 100)}% of the plan`),
+    kcal > 0 && target > 0 && h("small", {}, `${Math.round((kcal / target) * 100)}% of the target`),
     lines.length > 0 && [summary(WET, wetChecked), summary(DRY, report.dry.eaten > 0)],
     h("div", { class: "timeline" },
       lines.map((e, i) => eventLine(e, { day, result: results.get(e.id), isWaiting: waiting.has(e.id), sameTime: i > 0 && clock(lines[i - 1].at) === clock(e.at) })),
@@ -341,7 +340,7 @@ function eventLine(e, { day, result, isWaiting, sameTime }) {
 }
 
 function settingsScreen() {
-  const { plan, bowls, foods } = state.data;
+  const { target, bowls } = state.data;
   const code = h("span", {});
   api.pairingCode.then((text) => { code.textContent = `, code ${text}`; });
   const field = (label, value, save) => {
@@ -356,12 +355,11 @@ function settingsScreen() {
     return h("label", {}, label, input);
   };
   const alertText = h("p", { style: "color:var(--bad)", role: "alert" });
-  const savePlan = (changes) => api.savePlan({ wet: 0, dry: 0, ...plan, ...changes });
   const count = { wet: 0, dry: 0 };
   return h("div", { class: "page" }, h("h2", {}, "Settings"), alertText,
     h("div", { class: "card", style: "margin:0" }, h("b", {}, "This device"), h("div", {}, state.name, code), h("small", {}, "Approved. Meals go to the shared log.")),
-    h("div", { class: "card" }, h("b", {}, "Daily plan for both cats"), plan && h("small", {}, `About ${Math.round(d.planKcal(plan, foods))} kcal`),
-      field("Wet food in grams", plan?.wet, (n) => savePlan({ wet: n ?? 0 })), field("Dry food in grams", plan?.dry, (n) => savePlan({ dry: n ?? 0 }))),
+    h("div", { class: "card" }, h("b", {}, "Daily target for both cats"), h("small", {}, "In calories, because the same grams of another food are not the same meal."),
+      field("Calories a day (kcal)", target, (n) => api.saveTarget(n || null))),
     h("div", { class: "card" }, h("b", {}, "Empty bowls"), h("small", {}, "Save each weight once, and you never have to tare the scale."),
       bowls.map((b) => field(`${b.bowl === WET ? "Wet bowl" : "Dry bowl"}${bowls.filter((o) => o.bowl === b.bowl).length > 1 ? ` ${++count[b.bowl]}` : ""} in grams`, b.weight, (n) => api.saveBowl(b.id, n)))),
     h("p", { class: "soft", style: "margin:16px 0" }, "Foods, photos and recommendations are changed in the app on the kitchen phone."));

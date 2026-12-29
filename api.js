@@ -54,22 +54,21 @@ export async function load() {
     call("GET", "foods?select=code,name,bowl,pouch_g,kcal_100g,active,photo_path&order=created_at,code"),
     call("GET", "flavours?select=id,food_code,name,active&order=created_at,name"),
     call("GET", "bowls?select=*&order=id"),
-    call("GET", "plan?select=wet_g,dry_g"),
+    call("GET", "plan?select=kcal"),
     call("GET", `events?select=*&happened_at=gte.${since}&order=happened_at.desc&limit=1000`),
   ]);
-  const p = plan[0];
   return {
     cats: cats.map((c) => c.label),
     foods: foods.map((f) => ({ code: f.code, name: f.name, bowl: f.bowl, pouch: num(f.pouch_g) ?? 85, kcal: num(f.kcal_100g), active: f.active, photo: f.photo_path })),
     flavours: flavours.map((f) => ({ id: f.id, food: f.food_code, name: f.name, active: f.active })),
     bowls: bowls.map((b) => ({ id: b.id, bowl: b.bowl, weight: num(b.weight_g) })),
-    plan: p && (p.wet_g != null || p.dry_g != null) ? { wet: num(p.wet_g) ?? 0, dry: num(p.dry_g) ?? 0 } : null,
+    target: num(plan[0]?.kcal), // calories a day for both cats, or null
     events: events.map(toEvent),
   };
 }
 
 export const saveBowl = (id, weight) => call("PATCH", `bowls?id=eq.${id}`, { weight_g: weight }, "return=minimal");
-export const savePlan = (plan) => call("PATCH", "plan?id=eq.1", { wet_g: plan.wet, dry_g: plan.dry }, "return=minimal");
+export const saveTarget = (kcal) => call("PATCH", "plan?id=eq.1", { kcal }, "return=minimal");
 export async function addFlavour(food, name) {
   const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 40);
   const id = `${food}:${[slug, crypto.randomUUID().slice(0, 6)].filter(Boolean).join("_")}`;

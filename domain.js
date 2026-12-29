@@ -208,17 +208,6 @@ function group(list, keyOf) {
   return map;
 }
 
-/** Calories of the plan, with the average of the foods in use. */
-export function planKcal(plan, foods) {
-  const average = (bowl) => {
-    const known = foods.filter((f) => f.bowl === bowl && f.kcal != null);
-    const inUse = known.filter((f) => f.active);
-    const list = inUse.length ? inUse : known;
-    return list.length ? list.reduce((t, f) => t + f.kcal, 0) / list.length : 0;
-  };
-  return plan ? (plan.wet * average(WET) + plan.dry * average(DRY)) / 100 : 0;
-}
-
 /** Food in a bowl when the scale shows `weighed`. Null when that is lighter than the empty bowl. */
 export function foodIn(bowl, weighed) {
   const food = weighed - (bowl.weight ?? 0);
