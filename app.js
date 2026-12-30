@@ -156,7 +156,9 @@ function homeScreen() {
   const last = d.valid(all).filter((e) => e.type === "served").at(-1);
   const full = Math.max(target ?? 0, report.kcal, 1);
   // The striped part of the bar never pushes the eaten part aside: it only fills the room that is left.
-  const inBowls = report.wet.inBowlKcal + report.dry.inBowlKcal;
+  // Food that is put away is out of the cats' reach, so it is not part of what they can still eat.
+  const reachKcal = (bowl) => (report[bowl].isAway ? 0 : report[bowl].inBowlKcal);
+  const inBowls = reachKcal(WET) + reachKcal(DRY);
   const fits = inBowls > 0 ? Math.min(1, (full - report.kcal) / inBowls) : 0;
   const hour = new Date(now).getHours();
   const sky = hour >= 6 && hour < 11 ? "morning" : hour >= 11 && hour < 17 ? "day" : hour >= 17 && hour < 22 ? "evening" : "night";
@@ -180,7 +182,7 @@ function homeScreen() {
       report.dry.inBowl > 0 && h("div", { class: "pills move" }, pill(report.dry.isAway ? "Put dry food out" : "Put dry food away", false, () => movePanel({ type: report.dry.isAway ? BACK : AWAY }))),
       h("div", { class: "split" }, h("span", {}, "Eaten today"), h("span", {}, h("b", {}, Math.round(report.kcal)), target ? ` of ${Math.round(target)} kcal` : " kcal")),
       h("div", { class: "bar" }, part("wet", report.wet.eatenKcal / full), part("dry", report.dry.eatenKcal / full),
-        part("wet", (report.wet.inBowlKcal * fits) / full, true), part("dry", (report.dry.inBowlKcal * fits) / full, true)),
+        part("wet", (reachKcal(WET) * fits) / full, true), part("dry", (reachKcal(DRY) * fits) / full, true)),
       inBowls > 0 && h("small", {}, `${Math.round(inBowls)} kcal still in the bowls`),
       h("small", {}, `Eaten: ${eatenText(WET, report)}, ${eatenText(DRY, report)}`),
       h("small", {}, `Put down today: ${plain(report.wet.served)} g wet, ${plain(report.dry.served)} g dry`),
