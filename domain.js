@@ -98,7 +98,7 @@ function replay(bowl, events, foods, day, onCheck = () => {}) {
         // Wet food counts for the day it was put down. Dry food is spread over the time it was out since the last check.
         const out = outSince === null ? spans : [...spans, [outSince, e.at]];
         const ofThisDay = bowl === WET ? Number(lastServed === day) : shareOfDay(out, [eatingSince, e.at], day);
-        onCheck(e, { eaten: inBowl - left, kcal: inBowlKcal * share, since: eatingSince, countsFor: bowl === WET ? lastServed : null });
+        onCheck(e, { eaten: inBowl - left, kcal: inBowlKcal * share, since: eatingSince, countsFor: bowl === WET ? lastServed : null, out: lengthOf(out) > 0 ? out : [[eatingSince, e.at]] });
         eaten += (inBowl - left) * ofThisDay;
         eatenKcal += inBowlKcal * share * ofThisDay;
         inBowl = left;
@@ -116,10 +116,12 @@ function replay(bowl, events, foods, day, onCheck = () => {}) {
   return { ...(endOfDay ?? { unchecked, inBowl, inBowlKcal, checkedAt, isAway: outSince === null }), served, eaten, eatenKcal };
 }
 
+const lengthOf = (spans) => spans.reduce((t, [from, to]) => t + to - from, 0);
+
 /** The part of the time in `spans` that falls on this day. Without any time in them, somebody forgot a tap: then `whole` counts. */
 function shareOfDay(spans, whole, day) {
   const end = addDays(day, 1);
-  const total = spans.reduce((t, [from, to]) => t + to - from, 0);
+  const total = lengthOf(spans);
   if (total > 0) return spans.reduce((t, [from, to]) => t + Math.max(0, Math.min(to, end) - Math.max(from, day)), 0) / total;
   const [from, to] = whole;
   return to > from ? shareOfDay([whole], whole, day) : Number(to >= day && to < end);
@@ -146,10 +148,9 @@ export function dryOutSpans(events, foods, now) {
 }
 
 /** The parts of the spans that fall on one day. */
-export function spansOn(day, spans) {
-  const end = addDays(day, 1);
-  return spans.map(([from, to]) => [Math.max(from, day), Math.min(to, end)]).filter(([from, to]) => to > from);
-}
+export const spansOn = (day, spans) => spansWithin(day, addDays(day, 1), spans);
+const spansWithin = (start, end, spans) =>
+  spans.map(([from, to]) => [Math.max(from, start), Math.min(to, end)]).filter(([from, to]) => to > from);
 
 /** Grams in a bowl at a moment, for a check that somebody logs later. */
 export const inBowlAt = (events, foods, bowl, at) =>
@@ -200,38 +201,103 @@ export function moodOf(events, report, now) {
   return since < HOUR ? "sleepy" : "happy";
 }
 
-/** How much of each flavour gets eaten, the least liked first. Only meals where that is clear count. */
-export function flavourScores(events, foods, flavours) {
+/** Wet meals that were checked, oldest first: what was put down, and the last check of it. */
+function checkedMeals(events, foods) {
   const wetFoods = new Set(foods.filter((f) => f.bowl === WET).map((f) => f.code));
-  const results = new Map();
-  const sum = (list, key) => list.reduce((total, p) => total + p[key], 0);
-  let meal = [], check = null;
+  const meals = [];
+  let servings = [], check = null;
   const finish = () => {
-    // The same flavour in two bowls is one meal, so its bowls are added up before they are counted.
-    const byFlavour = check ? group(clearPortions(meal, check), ([id]) => id) : [];
-    for (const [id, bowls] of byFlavour) {
-      const portions = bowls.map(([, portion]) => portion);
-      results.set(id, [...(results.get(id) ?? []), { served: sum(portions, "served"), eaten: sum(portions, "eaten") }]);
-    }
-    meal = [];
+    if (check) meals.push({ servings, check });
+    servings = [];
     check = null;
   };
   for (const e of valid(events)) {
     if (e.type === "left") {
-      if (e.bowl === WET && meal.length) check = e;
+      if (e.bowl === WET && servings.length) check = e;
     } else if (wetFoods.has(e.food)) {
-      const newDay = meal.length > 0 && dayOf(meal.at(-1).at) !== dayOf(e.at);
+      const newDay = servings.length > 0 && dayOf(servings.at(-1).at) !== dayOf(e.at);
       if (check && wasKept(check, WET)) check = null; // new food went on top: still the same meal
       else if (check || newDay) finish();
-      meal.push(e);
+      servings.push(e);
     }
   }
   finish();
+  return meals;
+}
+
+const FINISHED = 0.85; // this share of a meal counts as eaten up
+const LITTLE_DRY = 0.7; // less than this share of the usual dry food with a meal is little
+const REAL_CHOICE = HOUR; // dry food that was out for less time than this was no choice
+const TIME_TO_EAT = 3 * HOUR; // eating little dry food only says something when it was out this long
+/** Meals that say less about the flavour count half: they had no choice, or were not hungry for anything. */
+const HALF_SIGNS = ["only_choice", "small_appetite"];
+
+/**
+ * Each wet meal next to the dry food of the same hours, oldest first. How much dry food they eat tells how
+ * hungry they are, whatever the wet flavour is. It is compared in grams for a meal and not for an hour,
+ * because they eat much faster when it is out for a short time. `sign` says what that makes of the meal:
+ * - "liked": eaten up, although dry food was out
+ * - "only_choice": eaten up, but there was no dry food to choose
+ * - "chose_dry": wet food left, while they ate as much dry food as usual
+ * - "small_appetite": wet food left, and little dry food eaten too
+ * - "refused": wet food left, although there was nothing else
+ * - "unknown": wet food left, and the dry food was not weighed or was out too short to tell
+ */
+export function mealReports(events, foods) {
+  // Between two checks we only know the total, so the dry food is spread evenly over the time it was out.
+  const dry = [...checkResults(events, foods).values()].filter((r) => r.countsFor === null);
+  const outSpans = dryOutSpans(events, foods, Infinity);
+  const meals = checkedMeals(events, foods).map(({ servings, check }) => {
+    const from = servings[0].at, to = check.at;
+    const served = servings.reduce((t, e) => t + e.grams, 0);
+    const outMs = lengthOf(spansWithin(from, to, outSpans));
+    let weighedMs = 0, eaten = 0;
+    for (const r of dry) {
+      const ms = lengthOf(spansWithin(from, to, r.out));
+      weighedMs += ms;
+      if (ms > 0) eaten += (r.eaten * ms) / lengthOf(r.out);
+    }
+    const hadChoice = outMs >= REAL_CHOICE;
+    return { servings, check, from, to, served, share: 1 - Math.min(check.grams, served) / served, outMs, hadChoice, dryEaten: hadChoice && weighedMs >= outMs / 2 ? eaten : null };
+  });
+  const known = meals.filter((m) => m.dryEaten !== null);
+  const usualDry = known.length >= 3 ? known.reduce((t, m) => t + m.dryEaten, 0) / known.length : null;
+  return meals.map((m) => ({ ...m, usualDry, sign: signOf(m, usualDry) }));
+}
+
+function signOf({ share, hadChoice, outMs, dryEaten }, usualDry) {
+  if (share >= FINISHED) return hadChoice ? "liked" : "only_choice";
+  if (!hadChoice) return "refused";
+  if (dryEaten === null || usualDry === null) return "unknown";
+  if (dryEaten >= usualDry * LITTLE_DRY) return "chose_dry";
+  return outMs >= TIME_TO_EAT ? "small_appetite" : "unknown";
+}
+
+/** How much wet food they eat when dry food is out for at least half of the meal, and when it is not. Null while there is too little to compare. */
+export function dryEffect(meals) {
+  const side = (list) => ({ meals: list.length, share: list.reduce((t, m) => t + m.served * m.share, 0) / list.reduce((t, m) => t + m.served, 0) });
+  const isLong = (m) => m.outMs >= (m.to - m.from) / 2;
+  const long = meals.filter(isLong), short = meals.filter((m) => !isLong(m));
+  return long.length >= 3 && short.length >= 3 ? { long: side(long), short: side(short) } : null;
+}
+
+/** How much of each flavour gets eaten, the least liked first. Only meals where that is clear count. */
+export function flavourScores(events, foods, flavours) {
+  const results = new Map();
+  const sum = (list, key) => list.reduce((total, p) => total + p[key], 0);
+  for (const { servings, check, sign } of mealReports(events, foods)) {
+    // The same flavour in two bowls is one meal, so its bowls are added up before they are counted.
+    for (const [id, bowls] of group(clearPortions(servings, check), ([flavour]) => flavour)) {
+      const portions = bowls.map(([, portion]) => portion);
+      const weight = HALF_SIGNS.includes(sign) ? 0.5 : 1;
+      results.set(id, [...(results.get(id) ?? []), { served: sum(portions, "served") * weight, eaten: sum(portions, "eaten") * weight, weight }]);
+    }
+  }
   return flavours.filter((f) => results.has(f.id)).map((flavour) => {
     const portions = results.get(flavour.id);
     const share = sum(portions, "eaten") / sum(portions, "served");
     const taste = portions.length < 3 ? "early" : share >= 0.85 ? "liked" : share < 0.6 ? "left" : "okay";
-    return { flavour, meals: portions.length, share, taste };
+    return { flavour, meals: portions.length, halves: portions.filter((p) => p.weight < 1).length, share, taste };
   }).sort((a, b) => a.share - b.share);
 }
 

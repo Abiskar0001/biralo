@@ -256,7 +256,7 @@ function logScreen() {
     h("div", { class: "columns" },
       h("div", {}, weekCard({ week, page, day, today, target, hasOlder: first && first.at < week[0].day, go }), outCard({ week, page, day, spans: d.dryOutSpans(all, foods, Date.now()), go })),
       h("div", { class: "main" }, dayCard({ all, day, today, report: week.find((w) => w.day === day), missed: history.missed.get(day), target })),
-      h("div", {}, flavourCard(d.flavourScores(all, foods, flavours)))));
+      h("div", {}, mealsCard(d.mealReports(all, foods), d.addDays(day, 1)), flavourCard(d.flavourScores(all, foods, flavours)))));
 }
 
 function weekCard({ week, page, day, today, target, hasOlder, go }) {
@@ -322,13 +322,45 @@ function dayCard({ all, day, today, report: { report, kcal, guess }, missed, tar
     !lines.length && h("p", { class: "soft" }, day === today ? "Nothing logged today. Tap a food on Home when you feed the cats." : "Nothing was logged on this day."));
 }
 
+const MEALS_SHOWN = 6;
+const SIGNS = {
+  liked: "Ate it up, although dry food was out.",
+  only_choice: "Ate it up, but had nothing else to choose. Counts half.",
+  chose_dry: "Left some, but ate as much dry food as usual.",
+  small_appetite: "Left some and ate little dry food too: a small appetite. Counts half.",
+  refused: "Left some, although there was nothing else.",
+  unknown: "Left some. The dry food can't tell why.",
+};
+const percent = (share) => `${Math.round(share * 100)}%`;
+const hoursText = (ms) => `${Math.max(1, Math.round(ms / 3_600_000))} h`;
+
+/** The wet meals up to the end of the chosen day, the newest first, each with the dry food they ate in the same hours. */
+function mealsCard(meals, end) {
+  const shown = meals.filter((m) => m.from < end).slice(-MEALS_SHOWN).reverse();
+  const usual = meals[0]?.usualDry;
+  const effect = d.dryEffect(meals);
+  const side = ({ share, meals: count }) => `${percent(share)} of the wet food eaten (${count} meals)`;
+  return h("div", { class: "card" }, h("b", {}, "Meals and appetite"),
+    !shown.length && h("small", {}, "Check what is left of the wet food. Each meal then shows here, with the dry food they ate next to it."),
+    usual != null && h("small", {}, `Usually about ${Math.round(usual)} g dry food with a meal.`),
+    effect && h("small", {}, `Dry food out at least half of the meal: ${side(effect.long)}. Less than that: ${side(effect.short)}.`),
+    shown.map((m) => {
+      const names = [...new Set(m.servings.map((e) => flavourName(e.flavour) ?? foodOf(e.food)?.name ?? "Food"))].join(" and ");
+      const dry = !m.hadChoice ? "No dry food out" : m.dryEaten === null ? `Dry food out ${hoursText(m.outMs)}, not weighed` : `About ${Math.round(m.dryEaten)} g dry in ${hoursText(m.outMs)} out`;
+      return h("div", { style: "margin-top:12px" },
+        h("div", { class: "split", style: "margin:0" }, h("b", {}, names), h("span", {}, `${percent(m.share)} eaten`)),
+        h("div", { class: "bar", style: "height:8px" }, part("wet", m.share)),
+        h("small", {}, `${shortDay(m.from, { weekday: "short" })} ${clock(m.from)}. ${dry}. ${SIGNS[m.sign]}`));
+    }));
+}
+
 function flavourCard(scores) {
   const words = { early: (s) => `${s.meals} of 3 meals`, liked: () => "They like it", okay: () => "Okay", left: () => "Often left" };
   return h("div", { class: "card" }, h("b", {}, "Flavours"),
     !scores.length && h("small", {}, "Pick a flavour when you feed them and check what is left. After 3 meals you see here what they like."),
     scores.map((s) => h("div", { style: "margin-top:10px" },
       h("div", { class: "split", style: "margin:0" }, h("b", {}, s.flavour.name), h("span", {}, `${words[s.taste](s)}, ${Math.round(s.share * 100)}% eaten`)),
-      h("small", {}, foodOf(s.flavour.food)?.name ?? ""), h("div", { class: "bar", style: "height:8px" }, part("wet", s.share)))));
+      h("small", {}, [foodOf(s.flavour.food)?.name, s.halves > 0 && `${s.halves} of ${s.meals} meals ${s.halves > 1 ? "count" : "counts"} half`].filter(Boolean).join(", ")), h("div", { class: "bar", style: "height:8px" }, part("wet", s.share)))));
 }
 
 /** One moment of the day. A meal has a full dot and a check an open one. */
