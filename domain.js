@@ -125,6 +125,32 @@ function shareOfDay(spans, whole, day) {
   return to > from ? shareOfDay([whole], whole, day) : Number(to >= day && to < end);
 }
 
+/** When dry food stood out for the cats, as [from, to] pairs, oldest first. An empty bowl or one that is put away does not count. */
+export function dryOutSpans(events, foods, now) {
+  const map = byCode(foods);
+  const spans = [];
+  let hasFood = false, isAway = false, since = null;
+  for (const e of valid(events)) {
+    if ((e.bowl ?? map.get(e.food)?.bowl) !== DRY || e.at > now) continue;
+    if (e.type === AWAY) isAway = true;
+    else if (e.type === BACK) isAway = false;
+    else if (e.type === "served") { hasFood = true; isAway = false; }
+    else hasFood = hasFood && e.grams > 0 && wasKept(e, DRY);
+
+    const isOut = hasFood && !isAway;
+    if (isOut) since ??= e.at;
+    else if (since !== null) { spans.push([since, e.at]); since = null; }
+  }
+  if (since !== null) spans.push([since, now]);
+  return spans;
+}
+
+/** The parts of the spans that fall on one day. */
+export function spansOn(day, spans) {
+  const end = addDays(day, 1);
+  return spans.map(([from, to]) => [Math.max(from, day), Math.min(to, end)]).filter(([from, to]) => to > from);
+}
+
 /** Grams in a bowl at a moment, for a check that somebody logs later. */
 export const inBowlAt = (events, foods, bowl, at) =>
   dayReport(valid(events).filter((e) => e.at <= at), foods, dayOf(at))[bowl].inBowl;

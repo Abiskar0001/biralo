@@ -82,6 +82,7 @@ svg.icon { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: ro
 /* The log: a week to pick a day from, and the story of that day. */
 .columns { display: grid; gap: 12px; }
 .columns .card { margin: 0; }
+.columns .card + .card { margin-top: 12px; }
 .weekhead { display: flex; align-items: center; justify-content: space-between; text-align: center; font-size: 18px; }
 .next svg { rotate: 180deg; }
 .back:disabled { opacity: .25; cursor: default; }
@@ -100,6 +101,15 @@ svg.icon { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: ro
 .dayname { font-size: 22px; }
 .fact { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
 .fact span { color: var(--soft); }
+.outs { margin-top: 8px; }
+.outs button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 0 6px; border-radius: 10px; }
+.outs button[aria-pressed="true"] { background: var(--chosen); font-weight: 800; }
+.outs button > span { flex: none; width: 34px; text-align: left; font-size: 15px; }
+.outs button > small { flex: none; width: 34px; text-align: right; }
+.track { flex: 1; position: relative; height: 14px; border-radius: 4px; overflow: hidden; background: linear-gradient(var(--bg), var(--bg)) 25% 0 / 2px 100% no-repeat, linear-gradient(var(--bg), var(--bg)) 50% 0 / 2px 100% no-repeat, linear-gradient(var(--bg), var(--bg)) 75% 0 / 2px 100% no-repeat, var(--line); }
+.track i { position: absolute; top: 0; bottom: 0; min-width: 2px; background: var(--dry); }
+.hours { display: flex; justify-content: space-between; margin: 2px 40px 0; }
+.hours small { width: 16px; text-align: center; }
 .timeline { margin-top: 12px; }
 .row { display: flex; gap: 12px; width: 100%; text-align: left; padding: 8px 0; border-radius: 12px; position: relative; }
 .row time { flex: none; width: 42px; font-size: 15px; line-height: 21px; color: var(--soft); font-variant-numeric: tabular-nums; }

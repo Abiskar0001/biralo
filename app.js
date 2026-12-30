@@ -254,7 +254,7 @@ function logScreen() {
 
   return h("div", { class: "page wide" }, h("h2", {}, "Log"),
     h("div", { class: "columns" },
-      h("div", {}, weekCard({ week, page, day, today, target, hasOlder: first && first.at < week[0].day, go })),
+      h("div", {}, weekCard({ week, page, day, today, target, hasOlder: first && first.at < week[0].day, go }), outCard({ week, page, day, spans: d.dryOutSpans(all, foods, Date.now()), go })),
       h("div", { class: "main" }, dayCard({ all, day, today, report: week.find((w) => w.day === day), missed: history.missed.get(day), target })),
       h("div", {}, flavourCard(d.flavourScores(all, foods, flavours)))));
 }
@@ -281,6 +281,21 @@ function weekCard({ week, page, day, today, target, hasOlder, go }) {
     h("div", { class: "legend" }, legend("var(--wet)", "Wet"), legend("var(--dry)", "Dry"),
       week.some((w) => w.guess > 0) && legend(GUESS, "Not checked, a guess"),
       target > 0 && h("span", {}, h("s", {}), `Target, ${Math.round(target)} kcal`)));
+}
+
+/** One row for each day, from midnight to midnight, with a bar for the time the dry food was out. */
+function outCard({ week, page, day, spans, go }) {
+  const hours = (parts) => { const n = parts.reduce((t, [from, to]) => t + to - from, 0) / 3_600_000; return n === 0 ? "–" : n < 1 ? "<1 h" : `${Math.round(n)} h`; };
+  return h("div", { class: "card" }, h("b", {}, "When the dry food was out"),
+    h("div", { class: "outs" }, week.map((w, i) => {
+      const parts = d.spansOn(w.day, spans);
+      const length = d.addDays(w.day, 1) - w.day; // 23 or 25 hours when the clocks change
+      const times = parts.map(([from, to]) => `${clock(from)} to ${to === w.day + length ? "24:00" : clock(to)}`).join(", ");
+      return h("button", { id: `out${i}`, "aria-pressed": String(w.day === day), "aria-label": `${dayName(w.day)}, dry food out: ${times || "no"}`, onclick: () => go(page * 7 + 6 - i) },
+        h("span", {}, shortDay(w.day, { weekday: "short" })),
+        h("div", { class: "track" }, parts.map(([from, to]) => h("i", { style: `left:${((from - w.day) / length) * 100}%;width:${((to - from) / length) * 100}%` }))),
+        h("small", {}, hours(parts)));
+    }), h("div", { class: "hours", "aria-hidden": "true" }, ["00", "06", "12", "18", "24"].map((text) => h("small", {}, text)))));
 }
 
 function dayCard({ all, day, today, report: { report, kcal, guess }, missed, target }) {
