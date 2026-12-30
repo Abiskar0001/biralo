@@ -1,7 +1,7 @@
 // The page: screens and taps. The rules are in domain.js, the database is in api.js.
 import * as api from "./api.js";
 import * as d from "./domain.js";
-import { WET, DRY } from "./domain.js";
+import { WET, DRY, AWAY, BACK } from "./domain.js";
 
 const EMPTY = { cats: [], foods: [], flavours: [], bowls: [], target: null, events: [] };
 const state = {
@@ -97,7 +97,7 @@ function log(...lines) {
   closePanel();
   sync();
 }
-const undoing = (event) => ({ type: "undo", at: Date.now(), undoes: event.id });
+const undoing = (event) => ({ type: "undo", at: Date.now(), undoes: event.id, inMoves: event.inMoves });
 /** A line is never changed: it is undone, and a corrected copy is added. */
 const change = (old, changes) => log(undoing(old), { ...old, ...changes, id: crypto.randomUUID() });
 
@@ -165,7 +165,7 @@ function homeScreen() {
     : mood === "hungry" ? `Last meal ${clock(last.at)}, ${ago(last.at)}` : `${clock(last.at)}${last.by ? ` by ${last.by}` : ""}, ${ago(last.at)}`;
   const bowlText = (bowl) => {
     const b = report[bowl];
-    const status = b.inBowl <= 0 ? "Empty" : b.checkedAt === null ? "Tap to check" : d.dayOf(b.checkedAt) === d.dayOf(now) ? `Checked ${clock(b.checkedAt)}` : "Checked earlier";
+    const status = b.inBowl <= 0 ? "Empty" : b.isAway ? "Put away" : b.checkedAt === null ? "Tap to check" : d.dayOf(b.checkedAt) === d.dayOf(now) ? `Checked ${clock(b.checkedAt)}` : "Checked earlier";
     return h("button", { onclick: () => leftPanel({ bowl }) }, h("b", {}, `${plain(b.inBowl)} g`), ` ${bowl}`, h("small", {}, status));
   };
 
@@ -173,9 +173,10 @@ function homeScreen() {
     h("section", { class: `scene ${sky}` },
       h("div", { class: "headline" }, h("h1", {}, title), h("div", {}, text), state.problem && h("div", { class: "notice" }, state.problem)),
       h("div", { class: "stage" }, h("div", { class: "sun" }), cat("lita", cats[0], mood), cat("kalaute", cats[1], mood),
-        bowlPicture(WET, report.wet.inBowl), bowlPicture(DRY, report.dry.inBowl))),
+        bowlPicture(WET, report.wet.inBowl), bowlPicture(DRY, report.dry.isAway ? 0 : report.dry.inBowl))),
     h("section", { class: "sheet" },
       h("div", { class: "pair" }, bowlText(WET), bowlText(DRY)),
+      report.dry.inBowl > 0 && h("div", { class: "pills move" }, pill(report.dry.isAway ? "Put dry food out" : "Put dry food away", false, () => movePanel({ type: report.dry.isAway ? BACK : AWAY }))),
       h("div", { class: "split" }, h("span", {}, "Eaten today"), h("span", {}, h("b", {}, Math.round(report.kcal)), target ? ` of ${Math.round(target)} kcal` : " kcal")),
       h("div", { class: "bar" }, part("wet", report.wet.eatenKcal / full), part("dry", report.dry.eatenKcal / full),
         part("wet", (report.wet.inBowlKcal * fits) / full, true), part("dry", (report.dry.inBowlKcal * fits) / full, true)),
@@ -319,18 +320,24 @@ function flavourCard(scores) {
 const line = ({ time = "", kind, title, text, action, onclick }) =>
   h("button", { class: `row ${kind}`, onclick }, h("time", {}, time), h("i", {}), h("span", {}, h("b", {}, title), text && h("small", {}, text)), h("em", {}, action));
 
+const moveText = (type) => (type === AWAY ? "Dry food put away" : "Dry food put out");
+
 function eventLine(e, { day, result, isWaiting, sameTime }) {
+  if (d.isMove(e)) {
+    return line({ time: sameTime ? "" : clock(e.at), kind: `check ${e.bowl}`, title: moveText(e.type), text: [e.by && `By ${e.by}`, isWaiting && "not sent yet"].filter(Boolean).join(", "), action: "Edit", onclick: () => movePanel({ type: e.type, old: e }) });
+  }
   const food = foodOf(e.food);
   const bowl = e.bowl ?? food?.bowl;
   const isCheck = e.type === "left";
   const title = !isCheck ? [food?.name ?? "Food", flavourName(e.flavour), `${plain(e.grams)}\u00a0g`].filter(Boolean).join(", ")
     : !result ? `${plain(e.grams)} g ${bowl} food left`
+    : e.grams > 0 && Math.round(result.eaten) === 0 ? `${plain(e.grams)} g ${bowl} left, none eaten`
     : e.grams === 0 ? `Ate all ${Math.round(result.eaten)} g ${bowl} food` : `Ate ${Math.round(result.eaten)} g ${bowl}, ${plain(e.grams)} g left`;
   const details = [
     e.by && `by ${e.by}`,
     isCheck && e.grams > 0 && e.thrown != null && (e.thrown ? "leftovers thrown away" : "leftovers kept"),
     result?.countsFor && result.countsFor !== day && `counts for ${shortDay(result.countsFor, { weekday: "long" })}`,
-    result && !result.countsFor && d.dayOf(result.since) !== day && `eaten since ${shortDay(result.since, { weekday: "short" })} ${clock(result.since)}`,
+    result && !result.countsFor && Math.round(result.eaten) > 0 && d.dayOf(result.since) !== day && `eaten since ${shortDay(result.since, { weekday: "short" })} ${clock(result.since)}`,
     isWaiting && "not sent yet",
   ].filter(Boolean).join(", ");
   return line({
@@ -530,6 +537,19 @@ function changeLeftPanel(old, bowl) {
     return [[panelTitle(`Change ${bowl} food left`), gramsField(s.grams, (text) => { s.grams = text; refresh(); }), hint, fate, timePicker(s.time, redraw)],
       [button, h("button", { class: "danger", onclick: () => log(undoing(old)) }, "Remove from the log")]];
   });
+}
+
+/** The dry bowl goes in the cupboard or comes out again. No weighing: only the time matters. */
+function movePanel({ type, old }) {
+  const s = { time: { at: old?.at ?? null } };
+  openPanel((redraw) => [[
+    panelTitle(old ? `Change: ${moveText(type).toLowerCase()}` : moveText(type)),
+    h("p", { class: "soft center" }, "The time it is away does not count as eating time."),
+    timePicker(s.time, redraw),
+  ], [
+    h("button", { class: "big", onclick: () => (old ? change(old, { at: moment(s.time) }) : log({ type, bowl: DRY, by: state.name || null, at: moment(s.time), inMoves: true })) }, old ? "Save changes" : type === AWAY ? "Put away" : "Put out"),
+    old && h("button", { class: "danger", onclick: () => log(undoing(old)) }, "Remove from the log"),
+  ]]);
 }
 
 // --- Start -----------------------------------------------------------------------------------

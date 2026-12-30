@@ -3,6 +3,10 @@
 
 export const WET = "wet";
 export const DRY = "dry";
+/** The dry bowl was put away, or put out again. These events have no grams. */
+export const AWAY = "away";
+export const BACK = "back";
+export const isMove = (e) => e.type === AWAY || e.type === BACK;
 const HOUR = 3_600_000;
 export const SCALE_SLACK_G = 3; // kitchen scales are off by a gram or two
 
@@ -55,18 +59,31 @@ export function averageKcal(week, today) {
 
 function replay(bowl, events, foods, day, onCheck = () => {}) {
   let inBowl = 0, inBowlKcal = 0, unchecked = 0, checkedAt = null, kept = false;
+  // The bowl can be put away for a while. `outSince` is null then, and `spans` has the earlier times it was out since the last check.
+  let outSince = 0, spans = [];
   let lastServed = null, eatingSince = 0, served = 0, eaten = 0, eatenKcal = 0, endOfDay = null;
 
   for (const e of events) {
     const food = foods.get(e.food);
-    if ((e.bowl ?? food?.bowl) !== bowl || e.grams == null) continue;
+    if ((e.bowl ?? food?.bowl) !== bowl || (e.grams == null && !isMove(e))) continue;
     const date = dayOf(e.at);
-    if (date > day && !endOfDay) endOfDay = { unchecked, inBowl, inBowlKcal, checkedAt };
+    if (date > day && !endOfDay) endOfDay = { unchecked, inBowl, inBowlKcal, checkedAt, isAway: outSince === null };
+
+    if (e.type === AWAY) {
+      if (outSince !== null) spans.push([outSince, e.at]);
+      outSince = null;
+      continue;
+    }
+    if (e.type === BACK) {
+      outSince ??= e.at;
+      continue;
+    }
 
     if (e.type === "served") {
       // Old wet food is thrown away before a new pouch, unless somebody kept it.
       if (bowl === WET && !kept && (checkedAt !== null || lastServed !== date)) inBowl = inBowlKcal = unchecked = 0;
-      if (inBowl <= 0) eatingSince = e.at;
+      if (inBowl <= 0) { eatingSince = outSince = e.at; spans = []; }
+      outSince ??= e.at; // nobody fills a bowl that stays in the cupboard
       inBowl += e.grams;
       inBowlKcal += (e.grams * (food?.kcal ?? 0)) / 100;
       unchecked += e.grams;
@@ -78,8 +95,9 @@ function replay(bowl, events, foods, day, onCheck = () => {}) {
       if (inBowl > 0) {
         const left = Math.min(e.grams, inBowl);
         const share = 1 - left / inBowl;
-        // Wet food counts for the day it was put down. Dry food is spread over the time since the last check.
-        const ofThisDay = bowl === WET ? Number(lastServed === day) : shareOfDay(eatingSince, e.at, day);
+        // Wet food counts for the day it was put down. Dry food is spread over the time it was out since the last check.
+        const out = outSince === null ? spans : [...spans, [outSince, e.at]];
+        const ofThisDay = bowl === WET ? Number(lastServed === day) : shareOfDay(out, [eatingSince, e.at], day);
         onCheck(e, { eaten: inBowl - left, kcal: inBowlKcal * share, since: eatingSince, countsFor: bowl === WET ? lastServed : null });
         eaten += (inBowl - left) * ofThisDay;
         eatenKcal += inBowlKcal * share * ofThisDay;
@@ -89,17 +107,22 @@ function replay(bowl, events, foods, day, onCheck = () => {}) {
       if (e.thrown === true) inBowl = inBowlKcal = 0;
       kept = wasKept(e, bowl);
       eatingSince = e.at;
+      spans = [];
+      if (outSince !== null) outSince = e.at;
       unchecked = 0;
       checkedAt = e.at;
     }
   }
-  return { ...(endOfDay ?? { unchecked, inBowl, inBowlKcal, checkedAt }), served, eaten, eatenKcal };
+  return { ...(endOfDay ?? { unchecked, inBowl, inBowlKcal, checkedAt, isAway: outSince === null }), served, eaten, eatenKcal };
 }
 
-function shareOfDay(from, to, day) {
+/** The part of the time in `spans` that falls on this day. Without any time in them, somebody forgot a tap: then `whole` counts. */
+function shareOfDay(spans, whole, day) {
   const end = addDays(day, 1);
-  if (to <= from) return Number(to >= day && to < end);
-  return Math.max(0, Math.min(to, end) - Math.max(from, day)) / (to - from);
+  const total = spans.reduce((t, [from, to]) => t + to - from, 0);
+  if (total > 0) return spans.reduce((t, [from, to]) => t + Math.max(0, Math.min(to, end) - Math.max(from, day)), 0) / total;
+  const [from, to] = whole;
+  return to > from ? shareOfDay([whole], whole, day) : Number(to >= day && to < end);
 }
 
 /** Grams in a bowl at a moment, for a check that somebody logs later. */
@@ -145,7 +168,7 @@ export function moodOf(events, report, now) {
   const last = valid(events).filter((e) => e.type === "served" && e.at <= now).at(-1);
   const hour = new Date(now).getHours();
   const since = last ? now - last.at : Infinity;
-  const empty = report.wet.inBowl <= 0 && report.dry.inBowl <= 0;
+  const empty = report.wet.inBowl <= 0 && (report.dry.inBowl <= 0 || report.dry.isAway);
   if (hour >= 23 || hour < 6) return "sleepy";
   if (since >= 8 * HOUR || (empty && since >= 4 * HOUR)) return "hungry";
   return since < HOUR ? "sleepy" : "happy";

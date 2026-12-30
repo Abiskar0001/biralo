@@ -42,6 +42,11 @@ const toEvent = (r) => ({
   id: r.id, type: r.type, at: Date.parse(r.happened_at), food: r.food_code, bowl: r.bowl, grams: num(r.grams), by: r.fed_by,
   undoes: r.undoes, flavour: r.flavour_id, bowlId: r.bowl_id, perBowl: r.per_bowl, thrown: r.thrown,
 });
+// Moves of the dry bowl have their own table, so an app that does not know them never reads them.
+const toMove = (r) => ({ id: r.id, type: r.type, at: Date.parse(r.happened_at), bowl: r.bowl, by: r.moved_by, undoes: r.undoes, inMoves: true });
+const toMoveRow = (e) => Object.fromEntries(Object.entries({
+  id: e.id, type: e.type, happened_at: new Date(e.at).toISOString(), bowl: e.bowl, moved_by: e.by, undoes: e.undoes,
+}).filter(([, value]) => value != null));
 const toRow = (e) => Object.fromEntries(Object.entries({
   id: e.id, type: e.type, happened_at: new Date(e.at).toISOString(), food_code: e.food, bowl: e.bowl, grams: e.grams, fed_by: e.by,
   undoes: e.undoes, flavour_id: e.flavour, bowl_id: e.bowlId, per_bowl: e.perBowl, thrown: e.thrown,
@@ -49,13 +54,14 @@ const toRow = (e) => Object.fromEntries(Object.entries({
 
 export async function load() {
   const since = encodeURIComponent(new Date(Date.now() - HISTORY_DAYS * 86_400_000).toISOString());
-  const [cats, foods, flavours, bowls, plan, events] = await Promise.all([
+  const [cats, foods, flavours, bowls, plan, events, moves] = await Promise.all([
     call("GET", "cats?select=label&order=id"),
     call("GET", "foods?select=code,name,bowl,pouch_g,kcal_100g,active,photo_path&order=created_at,code"),
     call("GET", "flavours?select=id,food_code,name,active&order=created_at,name"),
     call("GET", "bowls?select=*&order=id"),
     call("GET", "plan?select=kcal"),
     call("GET", `events?select=*&happened_at=gte.${since}&order=happened_at.desc&limit=1000`),
+    call("GET", `bowl_moves?select=*&happened_at=gte.${since}&order=happened_at.desc&limit=1000`),
   ]);
   return {
     cats: cats.map((c) => c.label),
@@ -63,7 +69,7 @@ export async function load() {
     flavours: flavours.map((f) => ({ id: f.id, food: f.food_code, name: f.name, active: f.active })),
     bowls: bowls.map((b) => ({ id: b.id, bowl: b.bowl, weight: num(b.weight_g) })),
     target: num(plan[0]?.kcal), // calories a day for both cats, or null
-    events: events.map(toEvent),
+    events: [...events.map(toEvent), ...moves.map(toMove)],
   };
 }
 
@@ -83,7 +89,7 @@ export async function sendWaiting() {
   let problem = null;
   for (const event of waiting()) {
     try {
-      await call("POST", "events", toRow(event), "resolution=ignore-duplicates,return=minimal");
+      await call("POST", event.inMoves ? "bowl_moves" : "events", event.inMoves ? toMoveRow(event) : toRow(event), "resolution=ignore-duplicates,return=minimal");
       store.set("outbox", waiting().filter((e) => e.id !== event.id));
     } catch (error) {
       if (!(error instanceof ServerError)) throw error; // no internet: the rest has to wait too
