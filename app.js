@@ -539,17 +539,52 @@ function changeLeftPanel(old, bowl) {
   });
 }
 
-/** The dry bowl goes in the cupboard or comes out again. No weighing: only the time matters. */
+/** The dry bowl goes in the cupboard or comes out again. Putting it away asks for the weight, which can be skipped. */
 function movePanel({ type, old }) {
-  const s = { time: { at: old?.at ?? null } };
-  openPanel((redraw) => [[
-    panelTitle(old ? `Change: ${moveText(type).toLowerCase()}` : moveText(type)),
-    h("p", { class: "soft center" }, "The time it is away does not count as eating time."),
-    timePicker(s.time, redraw),
-  ], [
-    h("button", { class: "big", onclick: () => (old ? change(old, { at: moment(s.time) }) : log({ type, bowl: DRY, by: state.name || null, at: moment(s.time), inMoves: true })) }, old ? "Save changes" : type === AWAY ? "Put away" : "Put out"),
-    old && h("button", { class: "danger", onclick: () => log(undoing(old)) }, "Remove from the log"),
-  ]]);
+  const s = { time: { at: old?.at ?? null }, shown: "" };
+  const bowl = state.data.bowls.find((b) => b.bowl === DRY);
+  const canWeigh = type === AWAY && !old && bowl;
+
+  const save = (left) => {
+    const at = moment(s.time);
+    if (old) return change(old, { at });
+    const move = { type, bowl: DRY, by: state.name || null, at, inMoves: true };
+    if (left === null) return log(move);
+    // The check comes just before the move, so what they ate counts for the time the bowl was out.
+    log({ type: "left", bowl: DRY, grams: left, perBowl: { [bowl.id]: left }, thrown: left > 0 ? false : null, at: at - 1 }, move);
+  };
+
+  openPanel((redraw) => {
+    const max = canWeigh ? d.inBowlAt(events(), state.data.foods, DRY, moment(s.time)) : 0;
+    const hint = h("p", { class: "soft center" });
+    const button = h("button", { class: "big" });
+    const refresh = () => {
+      const shown = parse(s.shown);
+      const food = shown === null ? null : d.foodIn(bowl, shown);
+      const isBlank = s.shown.trim() === "";
+      const tooMuch = food !== null && food > max + d.SCALE_SLACK_G;
+      const left = food === null ? null : Math.min(food, max);
+      hint.textContent = isBlank ? (bowl.weight == null ? "Grams of food, without the bowl. You can leave this empty." : "Put the bowl on the scale and type what it shows. You can leave this empty.")
+        : shown === null ? "Type a number."
+        : food === null ? `That is lighter than the empty bowl (${plain(bowl.weight)} g).`
+        : tooMuch ? `That makes ${plain(food)} g left, but only ${plain(max)} g was in the bowl.`
+        : `${plain(left)} g left, they ate ${plain(max - left)} g.`;
+      button.disabled = !isBlank && (left === null || tooMuch);
+      button.textContent = isBlank ? "Put away without weighing" : left === null || tooMuch ? "Check the weight" : `Log ${plain(left)} g and put away`;
+      button.onclick = () => save(isBlank ? null : left);
+    };
+    if (canWeigh) refresh();
+    else {
+      hint.textContent = "The time it is away does not count as eating time.";
+      button.textContent = old ? "Save changes" : type === AWAY ? "Put away" : "Put out";
+      button.onclick = () => save(null);
+    }
+    return [[
+      panelTitle(old ? `Change: ${moveText(type).toLowerCase()}` : moveText(type)),
+      canWeigh && gramsField(s.shown, (text) => { s.shown = text; refresh(); }), hint,
+      timePicker(s.time, redraw),
+    ], [button, old && h("button", { class: "danger", onclick: () => log(undoing(old)) }, "Remove from the log")]];
+  });
 }
 
 // --- Start -----------------------------------------------------------------------------------
