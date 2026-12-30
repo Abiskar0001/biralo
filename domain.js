@@ -229,8 +229,6 @@ const FINISHED = 0.85; // this share of a meal counts as eaten up
 const LITTLE_DRY = 0.7; // less than this share of the usual dry food with a meal is little
 const REAL_CHOICE = HOUR; // dry food that was out for less time than this was no choice
 const TIME_TO_EAT = 3 * HOUR; // eating little dry food only says something when it was out this long
-/** Meals that say less about the flavour count half: they had no choice, or were not hungry for anything. */
-const HALF_SIGNS = ["only_choice", "small_appetite"];
 
 /**
  * Each wet meal next to the dry food of the same hours, oldest first. How much dry food they eat tells how
@@ -247,18 +245,23 @@ export function mealReports(events, foods) {
   // Between two checks we only know the total, so the dry food is spread evenly over the time it was out.
   const dry = [...checkResults(events, foods).values()].filter((r) => r.countsFor === null);
   const outSpans = dryOutSpans(events, foods, Infinity);
+  const kcalOf = new Map(foods.map((f) => [f.code, f.kcal]));
   const meals = checkedMeals(events, foods).map(({ servings, check }) => {
     const from = servings[0].at, to = check.at;
     const served = servings.reduce((t, e) => t + e.grams, 0);
     const outMs = lengthOf(spansWithin(from, to, outSpans));
-    let weighedMs = 0, eaten = 0;
+    let weighedMs = 0, eaten = 0, kcal = 0;
     for (const r of dry) {
       const ms = lengthOf(spansWithin(from, to, r.out));
       weighedMs += ms;
-      if (ms > 0) eaten += (r.eaten * ms) / lengthOf(r.out);
+      if (ms === 0) continue;
+      eaten += (r.eaten * ms) / lengthOf(r.out);
+      kcal += (r.kcal * ms) / lengthOf(r.out);
     }
     const hadChoice = outMs >= REAL_CHOICE;
-    return { servings, check, from, to, served, share: 1 - Math.min(check.grams, served) / served, outMs, hadChoice, dryEaten: hadChoice && weighedMs >= outMs / 2 ? eaten : null };
+    const isWeighed = hadChoice && weighedMs >= outMs / 2;
+    const servedKcal = servings.reduce((t, e) => t + (e.grams * (kcalOf.get(e.food) ?? 0)) / 100, 0);
+    return { servings, check, from, to, served, servedKcal, share: 1 - Math.min(check.grams, served) / served, outMs, hadChoice, dryEaten: isWeighed ? eaten : null, dryKcal: !hadChoice ? 0 : isWeighed ? kcal : null };
   });
   const known = meals.filter((m) => m.dryEaten !== null);
   const usualDry = known.length >= 3 ? known.reduce((t, m) => t + m.dryEaten, 0) / known.length : null;
@@ -281,25 +284,54 @@ export function dryEffect(meals) {
   return long.length >= 3 && short.length >= 3 ? { long: side(long), short: side(short) } : null;
 }
 
-/** How much of each flavour gets eaten, the least liked first. Only meals where that is clear count. */
-export function flavourScores(events, foods, flavours) {
+const MEALS_FOR_COST = 5; // fewer meals than this can't show what dry food does to the wet food
+const DOUBT = 1; // every flavour starts with one average meal, so a single lucky meal can't win
+
+/**
+ * How much of a wet meal they leave for each kcal of dry food, as a share of the meal: the slope of a straight
+ * line through all meals. Never below zero, and never more than a full swap of one kcal for one kcal.
+ */
+export function dryCost(meals) {
+  const known = meals.filter((m) => m.dryKcal !== null);
+  if (known.length < MEALS_FOR_COST) return 0;
+  const x = mean(known.map((m) => m.dryKcal)), y = mean(known.map((m) => m.share)), kcal = mean(known.map((m) => m.servedKcal));
+  const spread = known.reduce((t, m) => t + (m.dryKcal - x) ** 2, 0);
+  const together = known.reduce((t, m) => t + (m.dryKcal - x) * (m.share - y), 0);
+  return spread > 0 && kcal > 0 ? Math.min(1 / kcal, Math.max(0, -together / spread)) : 0;
+}
+
+/**
+ * The flavours from best to worst, with two scores from 0 to 1:
+ * - `wet`: how much of it they ate, and nothing else.
+ * - `fair`: the same, as if every meal had come with the usual amount of dry food. A flavour that was eaten next
+ *   to a lot of dry food goes up, and one that had no rival goes down. A meal without appetite counts half.
+ */
+export function flavourRanking(meals, flavours) {
+  const cost = dryCost(meals);
+  const usualKcal = mean(meals.filter((m) => m.dryKcal !== null).map((m) => m.dryKcal));
   const results = new Map();
-  const sum = (list, key) => list.reduce((total, p) => total + p[key], 0);
-  for (const { servings, check, sign } of mealReports(events, foods)) {
+  for (const m of meals) {
+    const handicap = m.dryKcal === null ? 0 : cost * (m.dryKcal - usualKcal);
     // The same flavour in two bowls is one meal, so its bowls are added up before they are counted.
-    for (const [id, bowls] of group(clearPortions(servings, check), ([flavour]) => flavour)) {
-      const portions = bowls.map(([, portion]) => portion);
-      const weight = HALF_SIGNS.includes(sign) ? 0.5 : 1;
-      results.set(id, [...(results.get(id) ?? []), { served: sum(portions, "served") * weight, eaten: sum(portions, "eaten") * weight, weight }]);
+    for (const [id, bowls] of group(clearPortions(m.servings, m.check), ([flavour]) => flavour)) {
+      const sum = (key) => bowls.reduce((t, [, portion]) => t + portion[key], 0);
+      const share = sum("eaten") / sum("served");
+      results.set(id, [...(results.get(id) ?? []), { share, fair: share + handicap, weight: m.sign === "small_appetite" ? 0.5 : 1 }]);
     }
   }
+  const all = [...results.values()].flat();
+  const score = (list, valueOf, weightOf) => {
+    const weigh = (some) => some.reduce((t, r) => [t[0] + valueOf(r) * weightOf(r), t[1] + weightOf(r)], [0, 0]);
+    const [total, weight] = weigh(list), [allTotal, allWeight] = weigh(all);
+    return Math.min(1, Math.max(0, (total + (DOUBT * allTotal) / allWeight) / (weight + DOUBT)));
+  };
   return flavours.filter((f) => results.has(f.id)).map((flavour) => {
-    const portions = results.get(flavour.id);
-    const share = sum(portions, "eaten") / sum(portions, "served");
-    const taste = portions.length < 3 ? "early" : share >= 0.85 ? "liked" : share < 0.6 ? "left" : "okay";
-    return { flavour, meals: portions.length, halves: portions.filter((p) => p.weight < 1).length, share, taste };
-  }).sort((a, b) => a.share - b.share);
+    const list = results.get(flavour.id);
+    return { flavour, meals: list.length, share: mean(list.map((r) => r.share)), wet: score(list, (r) => r.share, () => 1), fair: score(list, (r) => r.fair, (r) => r.weight) };
+  }).sort((a, b) => b.fair - a.fair);
 }
+
+const mean = (list) => (list.length ? list.reduce((t, x) => t + x, 0) / list.length : 0);
 
 function clearPortions(meal, check) {
   const perBowl = check.perBowl ?? {};

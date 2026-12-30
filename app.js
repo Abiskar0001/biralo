@@ -9,6 +9,7 @@ const state = {
   approved: api.saved.get("approved", false),
   data: api.saved.get("data", EMPTY), // from last time, so the page opens at once
   tab: "home",
+  dryCounts: true, // which ranking the log shows
   back: 0, // the day that the log shows, counted back from today
   problem: null,
 };
@@ -248,6 +249,7 @@ function logScreen() {
   const day = d.addDays(today, -state.back);
   const page = Math.floor(state.back / 7);
   const history = d.checkHistory(all, foods);
+  const meals = d.mealReports(all, foods);
   const week = d.weekUntil(d.addDays(today, -7 * page), all, foods, history);
   const first = d.valid(all)[0];
   const go = (back) => { state.back = Math.max(0, back); render(); };
@@ -256,7 +258,7 @@ function logScreen() {
     h("div", { class: "columns" },
       h("div", {}, weekCard({ week, page, day, today, target, hasOlder: first && first.at < week[0].day, go }), outCard({ week, page, day, spans: d.dryOutSpans(all, foods, Date.now()), go })),
       h("div", { class: "main" }, dayCard({ all, day, today, report: week.find((w) => w.day === day), missed: history.missed.get(day), target })),
-      h("div", {}, mealsCard(d.mealReports(all, foods), d.addDays(day, 1)), flavourCard(d.flavourScores(all, foods, flavours)))));
+      h("div", {}, rankingCard(d.flavourRanking(meals, flavours), d.dryCost(meals)), mealsCard(meals, d.addDays(day, 1)))));
 }
 
 function weekCard({ week, page, day, today, target, hasOlder, go }) {
@@ -325,7 +327,7 @@ function dayCard({ all, day, today, report: { report, kcal, guess }, missed, tar
 const MEALS_SHOWN = 6;
 const SIGNS = {
   liked: "Ate it up, although dry food was out.",
-  only_choice: "Ate it up, but had nothing else to choose. Counts half.",
+  only_choice: "Ate it up, but had nothing else to choose.",
   chose_dry: "Left some, but ate as much dry food as usual.",
   small_appetite: "Left some and ate little dry food too: a small appetite. Counts half.",
   refused: "Left some, although there was nothing else.",
@@ -354,13 +356,27 @@ function mealsCard(meals, end) {
     }));
 }
 
-function flavourCard(scores) {
-  const words = { early: (s) => `${s.meals} of 3 meals`, liked: () => "They like it", okay: () => "Okay", left: () => "Often left" };
-  return h("div", { class: "card" }, h("b", {}, "Flavours"),
-    !scores.length && h("small", {}, "Pick a flavour when you feed them and check what is left. After 3 meals you see here what they like."),
-    scores.map((s) => h("div", { style: "margin-top:10px" },
-      h("div", { class: "split", style: "margin:0" }, h("b", {}, s.flavour.name), h("span", {}, `${words[s.taste](s)}, ${Math.round(s.share * 100)}% eaten`)),
-      h("small", {}, [foodOf(s.flavour.food)?.name, s.halves > 0 && `${s.halves} of ${s.meals} meals ${s.halves > 1 ? "count" : "counts"} half`].filter(Boolean).join(", ")), h("div", { class: "bar", style: "height:8px" }, part("wet", s.share)))));
+/** Which flavours they like best, with the dry food they ate counted in or left out. */
+function rankingCard(ranking, dryCost) {
+  const key = state.dryCounts ? "fair" : "wet";
+  const byWet = [...ranking].sort((a, b) => b.wet - a.wet);
+  const show = (dryCounts) => () => { state.dryCounts = dryCounts; render(); };
+  const moved = (row, place) => {
+    const steps = byWet.indexOf(row) - place;
+    return state.dryCounts && steps !== 0 && `${steps > 0 ? "up" : "down"} ${Math.abs(steps)} because of the dry food`;
+  };
+  return h("div", { class: "card" }, h("b", {}, "What they like best"),
+    !ranking.length ? h("small", {}, "Pick a flavour when you feed them and check what is left. The ranking then makes itself.") : [
+      h("div", { class: "pills", style: "margin:10px 0" }, pill("Dry food counted", state.dryCounts, show(true)), pill("Wet food only", !state.dryCounts, show(false))),
+      h("small", {}, !state.dryCounts ? "Only how much of the wet food they ate."
+        : dryCost > 0 ? `As if every meal came with the same dry food. So far, 100 kcal of dry food takes away about ${percent(dryCost * 100)} of a wet meal.`
+        : "As if every meal came with the same dry food. So far it makes no difference that we can see."),
+    ],
+    (state.dryCounts ? ranking : byWet).map((row, i) => h("div", { style: "margin-top:12px" },
+      h("div", { class: "split", style: "margin:0" }, h("b", {}, `${i + 1}. ${row.flavour.name}`), h("span", {}, `${Math.round(row[key] * 100)} points`)),
+      h("div", { class: "bar", style: "height:8px" }, part("wet", row[key])),
+      h("small", {}, [foodOf(row.flavour.food)?.name, `ate ${percent(row.share)} in ${row.meals} ${row.meals > 1 ? "meals" : "meal"}`, moved(row, i)].filter(Boolean).join(", ")))),
+    ranking.length > 0 && h("small", { style: "margin-top:12px" }, "With few meals a flavour stays close to the average, so one lucky meal can't win."));
 }
 
 /** One moment of the day. A meal has a full dot and a check an open one. */
