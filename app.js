@@ -14,7 +14,6 @@ const state = {
   problem: null,
 };
 const SAME_MEAL_MS = 30 * 60_000;
-const DRY_PORTIONS_G = [20, 30, 40, 60];
 
 // --- Small helpers ---------------------------------------------------------------------------
 
@@ -489,7 +488,7 @@ function servePanel({ food, old }) {
     const two = !old && isWet && grams >= food.pouch * 1.5;
     const picking = two ? s.pouch : 0;
     const differ = two && s.picks[0] !== s.picks[1];
-    const choices = isWet ? [["Half", food.pouch / 2], ["1 pouch", food.pouch], !old && ["2 pouches", food.pouch * 2]].filter(Boolean) : DRY_PORTIONS_G.map((n) => [`${n} g`, n]);
+    const choices = isWet ? [["Half", food.pouch / 2], ["1 pouch", food.pouch], !old && ["2 pouches", food.pouch * 2]].filter(Boolean) : [20, 30, 40, 60].map((n) => [`${n} g`, n]);
     const known = flavours.filter((f) => f.food === food.code && (f.active || s.picks.includes(f.id)));
     const pick = (id) => { s.picks[picking] = id; if (two && picking === 0 && id && !s.picks[1]) s.pouch = 1; redraw(); };
     const save = () => {
@@ -607,37 +606,74 @@ function changeLeftPanel(old, bowl) {
 
 const newMove = (type, at) => ({ type, bowl: DRY, by: state.name || null, at, inMoves: true });
 
-/** Puts the dry bowl out again. It always asks if food was added, because a top-up that is not logged makes the next check wrong. */
+/** True if the dry bowl was weighed when it was put away or later, so the log knows what is in it. */
+function isDryWeighed() {
+  const all = d.valid(events());
+  const away = all.filter((e) => e.type === AWAY).at(-1);
+  return Boolean(away) && all.some((e) => e.type === "left" && e.bowl === DRY && e.at >= away.at - 1); // movePanel logs the check 1 ms before the move
+}
+
+/**
+ * Puts the dry bowl out again. It always asks if food was added, because a top-up that is not logged makes the next check wrong.
+ * The bowl goes on the scale after the food was added, and the grams that were already in it are taken off.
+ */
 function putOutPanel() {
   const dryFoods = state.data.foods.filter((f) => f.bowl === DRY && f.active);
-  const inBowl = d.dayReport(events(), state.data.foods, d.dayOf(Date.now())).dry.inBowl;
-  const s = { added: dryFoods.length ? null : false, grams: "", food: dryFoods[0], time: { at: null } }; // `added` is null until somebody answers
-
-  const save = () => {
-    const at = moment(s.time);
-    const move = newMove(BACK, at);
-    if (!s.added) return log(move);
-    // The food comes just after the move, so it lands in a bowl that is already out.
-    log(move, { type: "served", food: s.food.code, grams: parse(s.grams), by: state.name || null, at: at + 1 });
-  };
+  const bowl = state.data.bowls.find((b) => b.bowl === DRY);
+  const canAdd = dryFoods.length > 0 && Boolean(bowl);
+  const isWeighed = isDryWeighed();
+  const s = { added: canAdd ? null : false, before: "", after: "", step: "after", food: dryFoods[0], time: { at: null } }; // `added` is null until somebody answers
 
   openPanel((redraw) => {
-    const button = h("button", { class: "big", onclick: save });
-    const refresh = () => {
-      const grams = parse(s.grams);
-      button.disabled = s.added === null || (s.added && !grams);
-      button.textContent = s.added === null ? "Did you add food?" : !s.added ? "Put out" : grams ? `Add ${plain(grams)} g and put out` : "Enter the grams";
+    const logged = d.inBowlAt(events(), state.data.foods, DRY, moment(s.time));
+    const hint = h("p", { class: "soft center" });
+    const button = h("button", { class: "big" });
+
+    /** The grams before and after the top-up, or the reason why they cannot be right. */
+    const work = () => {
+      const read = (text) => { const n = parse(text); return n === null ? null : d.foodIn(bowl, n); };
+      const isBlank = s.before.trim() === "";
+      const before = isBlank ? logged : read(s.before);
+      const after = read(s.after);
+      const typed = s[s.step];
+      if (typed.trim() !== "" && read(typed) === null) return { problem: parse(typed) === null ? "Type a number." : `That is lighter than the empty bowl (${plain(bowl.weight)} g).` };
+      if (before === null) return { problem: "Check the weight before adding." };
+      if (!isBlank && before > logged + d.SCALE_SLACK_G) return { problem: `That makes ${plain(before)} g before adding, but only ${plain(logged)} g was in the bowl.` };
+      if (after === null) return {};
+      if (after <= before) return { problem: `That makes ${plain(after)} g of food, not more than the ${plain(before)} g from before. ${isWeighed || !isBlank ? "Check the weight." : "Fill in the weight before adding too."}` };
+      return { before: isBlank ? null : Math.min(before, logged), added: after - before, after };
     };
-    const answer = (added) => () => { s.added = added; redraw(); if (added) panelRoot.querySelector(".grams input").focus(); };
+    const save = () => {
+      const at = moment(s.time);
+      const move = newMove(BACK, at);
+      if (!s.added) return log(move);
+      const { before, added } = work();
+      // A check comes just before the move and the food just after it, so the food lands in a bowl that is already out.
+      log(...(before === null ? [] : [{ type: "left", bowl: DRY, grams: before, perBowl: { [bowl.id]: before }, thrown: before > 0 ? false : null, at: at - 1 }]),
+        move, { type: "served", food: s.food.code, grams: added, by: state.name || null, at: at + 1 });
+    };
+    const refresh = () => {
+      const { problem, added, after } = s.added ? work() : {};
+      hint.textContent = problem ?? (added ? `${plain(after)} g of food in the bowl, so you added ${plain(added)} g.`
+        : bowl?.weight == null ? "All the food in the bowl, in grams, without the bowl itself."
+        : s.step === "before" ? "What the scale showed before you added food, with the bowl on it."
+        : "Put the full bowl on the scale and type what it shows.");
+      button.disabled = s.added === null || (s.added && !added);
+      button.textContent = s.added === null ? "Did you add food?" : !s.added ? "Put out" : added ? `Add ${plain(added)} g and put out` : problem ? "Check the weight" : "Enter the weight";
+    };
+    const show = (changes) => () => { Object.assign(s, changes); redraw(); if (s.added) panelRoot.querySelector(".grams input").focus(); };
+    button.onclick = save;
     refresh();
+
     return [[
       panelTitle("Put dry food out"),
-      h("div", { class: "ask" }, h("span", {}, `The log says ${plain(inBowl)} g is in the bowl. Did you add more?`),
-        dryFoods.length > 0 && h("div", { class: "pills" }, pill("No, same food", s.added === false, answer(false)), pill("Yes, I added some", s.added === true, answer(true)))),
-      s.added && gramsField(s.grams, (text) => { s.grams = text; refresh(); }),
-      s.added && h("p", { class: "soft center" }, "Only the grams you added, not the whole bowl."),
-      s.added && h("div", { class: "pills" }, DRY_PORTIONS_G.map((n) => pill(`${n} g`, parse(s.grams) === n, () => { s.grams = plain(n); redraw(); }))),
-      s.added && dryFoods.length > 1 && h("div", { class: "pills" }, dryFoods.map((f) => pill(f.name, s.food === f, () => { s.food = f; redraw(); }))),
+      h("div", { class: "ask" }, h("span", {}, `The log says ${plain(logged)} g is in the bowl. Did you add more?`),
+        canAdd && h("div", { class: "pills" }, pill("No, same food", s.added === false, show({ added: false })), pill("Yes, I added some", s.added === true, show({ added: true })))),
+      s.added && !isWeighed && h("small", { class: "center" }, "The bowl was not weighed when it was put away. With the weight before adding, Biralo knows what they ate."),
+      s.added && !isWeighed && h("div", { class: "pills" }, pill("Before adding", s.step === "before", show({ step: "before" })), pill("After adding", s.step === "after", show({ step: "after" }))),
+      s.added && gramsField(s[s.step], (text) => { s[s.step] = text; refresh(); }),
+      s.added && hint,
+      s.added && dryFoods.length > 1 && h("div", { class: "pills" }, dryFoods.map((f) => pill(f.name, s.food === f, show({ food: f })))),
       timePicker(s.time, redraw),
     ], [button]];
   });
