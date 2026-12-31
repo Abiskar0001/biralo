@@ -14,6 +14,7 @@ const state = {
   problem: null,
 };
 const SAME_MEAL_MS = 30 * 60_000;
+const DRY_PORTIONS_G = [20, 30, 40, 60];
 
 // --- Small helpers ---------------------------------------------------------------------------
 
@@ -179,7 +180,7 @@ function homeScreen() {
         bowlPicture(WET, report.wet.inBowl), bowlPicture(DRY, report.dry.isAway ? 0 : report.dry.inBowl))),
     h("section", { class: "sheet" },
       h("div", { class: "pair" }, bowlText(WET), bowlText(DRY)),
-      report.dry.inBowl > 0 && h("div", { class: "pills move" }, pill(report.dry.isAway ? "Put dry food out" : "Put dry food away", false, () => movePanel({ type: report.dry.isAway ? BACK : AWAY }))),
+      report.dry.inBowl > 0 && h("div", { class: "pills move" }, pill(report.dry.isAway ? "Put dry food out" : "Put dry food away", false, () => (report.dry.isAway ? putOutPanel() : movePanel({ type: AWAY })))),
       h("div", { class: "split" }, h("span", {}, "Eaten today"), h("span", {}, h("b", {}, Math.round(report.kcal)), target ? ` of ${Math.round(target)} kcal` : " kcal")),
       h("div", { class: "bar" }, part("wet", report.wet.eatenKcal / full), part("dry", report.dry.eatenKcal / full),
         part("wet", (reachKcal(WET) * fits) / full, true), part("dry", (reachKcal(DRY) * fits) / full, true)),
@@ -488,7 +489,7 @@ function servePanel({ food, old }) {
     const two = !old && isWet && grams >= food.pouch * 1.5;
     const picking = two ? s.pouch : 0;
     const differ = two && s.picks[0] !== s.picks[1];
-    const choices = isWet ? [["Half", food.pouch / 2], ["1 pouch", food.pouch], !old && ["2 pouches", food.pouch * 2]].filter(Boolean) : [20, 30, 40, 60].map((n) => [`${n} g`, n]);
+    const choices = isWet ? [["Half", food.pouch / 2], ["1 pouch", food.pouch], !old && ["2 pouches", food.pouch * 2]].filter(Boolean) : DRY_PORTIONS_G.map((n) => [`${n} g`, n]);
     const known = flavours.filter((f) => f.food === food.code && (f.active || s.picks.includes(f.id)));
     const pick = (id) => { s.picks[picking] = id; if (two && picking === 0 && id && !s.picks[1]) s.pouch = 1; redraw(); };
     const save = () => {
@@ -604,7 +605,45 @@ function changeLeftPanel(old, bowl) {
   });
 }
 
-/** The dry bowl goes in the cupboard or comes out again. Putting it away asks for the weight, which can be skipped. */
+const newMove = (type, at) => ({ type, bowl: DRY, by: state.name || null, at, inMoves: true });
+
+/** Puts the dry bowl out again. It always asks if food was added, because a top-up that is not logged makes the next check wrong. */
+function putOutPanel() {
+  const dryFoods = state.data.foods.filter((f) => f.bowl === DRY && f.active);
+  const inBowl = d.dayReport(events(), state.data.foods, d.dayOf(Date.now())).dry.inBowl;
+  const s = { added: dryFoods.length ? null : false, grams: "", food: dryFoods[0], time: { at: null } }; // `added` is null until somebody answers
+
+  const save = () => {
+    const at = moment(s.time);
+    const move = newMove(BACK, at);
+    if (!s.added) return log(move);
+    // The food comes just after the move, so it lands in a bowl that is already out.
+    log(move, { type: "served", food: s.food.code, grams: parse(s.grams), by: state.name || null, at: at + 1 });
+  };
+
+  openPanel((redraw) => {
+    const button = h("button", { class: "big", onclick: save });
+    const refresh = () => {
+      const grams = parse(s.grams);
+      button.disabled = s.added === null || (s.added && !grams);
+      button.textContent = s.added === null ? "Did you add food?" : !s.added ? "Put out" : grams ? `Add ${plain(grams)} g and put out` : "Enter the grams";
+    };
+    const answer = (added) => () => { s.added = added; redraw(); if (added) panelRoot.querySelector(".grams input").focus(); };
+    refresh();
+    return [[
+      panelTitle("Put dry food out"),
+      h("div", { class: "ask" }, h("span", {}, `The log says ${plain(inBowl)} g is in the bowl. Did you add more?`),
+        dryFoods.length > 0 && h("div", { class: "pills" }, pill("No, same food", s.added === false, answer(false)), pill("Yes, I added some", s.added === true, answer(true)))),
+      s.added && gramsField(s.grams, (text) => { s.grams = text; refresh(); }),
+      s.added && h("p", { class: "soft center" }, "Only the grams you added, not the whole bowl."),
+      s.added && h("div", { class: "pills" }, DRY_PORTIONS_G.map((n) => pill(`${n} g`, parse(s.grams) === n, () => { s.grams = plain(n); redraw(); }))),
+      s.added && dryFoods.length > 1 && h("div", { class: "pills" }, dryFoods.map((f) => pill(f.name, s.food === f, () => { s.food = f; redraw(); }))),
+      timePicker(s.time, redraw),
+    ], [button]];
+  });
+}
+
+/** Puts the dry bowl away, which asks for the weight but lets you skip it. Also changes an old line of either kind. */
 function movePanel({ type, old }) {
   const s = { time: { at: old?.at ?? null }, shown: "" };
   const bowl = state.data.bowls.find((b) => b.bowl === DRY);
@@ -613,7 +652,7 @@ function movePanel({ type, old }) {
   const save = (left) => {
     const at = moment(s.time);
     if (old) return change(old, { at });
-    const move = { type, bowl: DRY, by: state.name || null, at, inMoves: true };
+    const move = newMove(type, at);
     if (left === null) return log(move);
     // The check comes just before the move, so what they ate counts for the time the bowl was out.
     log({ type: "left", bowl: DRY, grams: left, perBowl: { [bowl.id]: left }, thrown: left > 0 ? false : null, at: at - 1 }, move);
@@ -641,7 +680,7 @@ function movePanel({ type, old }) {
     if (canWeigh) refresh();
     else {
       hint.textContent = "The time it is away does not count as eating time.";
-      button.textContent = old ? "Save changes" : type === AWAY ? "Put away" : "Put out";
+      button.textContent = old ? "Save changes" : "Put away";
       button.onclick = () => save(null);
     }
     return [[
